@@ -304,7 +304,7 @@ def main() -> None:
         "HUBSPOT_REQUESTS_PER_10S": "100000", "FILES_START_YEAR": "2024", "LOG_LEVEL": "INFO",
         "CRM_OBJECT_TYPES": "contacts,companies,notes,custom_pets",
     })
-    root = tmp / "out" / "hubspot-export" / "smoke"
+    root = tmp / "out" / "hubspot" / "smoke"
 
     def log_text() -> str:
         return "".join(p.read_text() for p in sorted((tmp / "logs").glob("*.log")))

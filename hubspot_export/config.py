@@ -65,6 +65,19 @@ def parse_s3_uri(uri: str) -> tuple[str, str]:
     return bucket, prefix.strip("/")
 
 
+def join_prefix(prefix: str | None, folder: str | None) -> str:
+    """The prefix every run goes under: <S3_URI prefix>/<S3_FOLDER>.
+
+    The folder is always added, wherever S3_URI points (bucket root, a prefix or an access
+    point), unless the URI already ends in that folder.
+    """
+    parts = [p for p in (prefix or "").strip("/").split("/") if p]
+    folder = (folder or "").strip("/")
+    if folder and (not parts or parts[-1] != folder):
+        parts.append(folder)
+    return "/".join(parts)
+
+
 def access_point_region(bucket: str | None) -> str | None:
     m = ACCESS_POINT_ARN.match(bucket or "")
     return m.group(2) if m else None
@@ -124,7 +137,7 @@ class Config:
     # --- Storage ---
     storage: str = "s3"                      # "s3" or "local" (local is for testing)
     s3_bucket: str | None = None
-    s3_prefix: str = "hubspot-export"
+    s3_prefix: str = "hubspot"               # <S3_URI prefix>/<S3_FOLDER>; runs go under <s3_prefix>/<RUN_ID>/
     s3_endpoint_url: str | None = None       # set for MinIO / non-AWS S3-compatible stores
     s3_region: str | None = None
     s3_storage_class: str | None = None      # e.g. STANDARD_IA
@@ -170,7 +183,7 @@ class Config:
             hint = f" ({' and '.join(renamed)} was renamed to HUBSPOT_API_KEY)" if renamed else ""
             raise SystemExit("Missing HubSpot credential: set HUBSPOT_API_KEY (Service Key token) or "
                              f"HUBSPOT_PERSONAL_ACCESS_KEY in .env{hint}")
-        bucket, prefix = _env("S3_BUCKET"), _env("S3_PREFIX", "hubspot-export")
+        bucket, prefix = _env("S3_BUCKET"), _env("S3_PREFIX", "")
         s3_uri = _env("S3_URI")
         if s3_uri:
             bucket, prefix = parse_s3_uri(s3_uri)
@@ -190,7 +203,7 @@ class Config:
             request_timeout=_float("HUBSPOT_REQUEST_TIMEOUT", 120.0),
             storage=storage,
             s3_bucket=bucket,
-            s3_prefix=(prefix or "").strip("/"),
+            s3_prefix=join_prefix(prefix, _env("S3_FOLDER", "hubspot")),
             s3_endpoint_url=_env("S3_ENDPOINT_URL"),
             s3_region=access_point_region(bucket) or _env("S3_REGION") or _env("AWS_REGION")
             or _env("AWS_DEFAULT_REGION"),

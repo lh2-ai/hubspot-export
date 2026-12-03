@@ -1,6 +1,6 @@
 """Output storage (S3 or local disk), checkpoint state, and part-file writer.
 
-Layout under s3://$S3_BUCKET/$S3_PREFIX/$RUN_ID/ :
+Layout under <S3_URI>/<S3_FOLDER>/<RUN_ID>/ (S3_FOLDER defaults to "hubspot"):
 
     _state/<step_id>.json        checkpoint for each step (source of truth for resume)
     _state/_lock.json            soft lock so two instances don't run the same RUN_ID
