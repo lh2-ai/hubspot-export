@@ -16,7 +16,7 @@ import re
 import tempfile
 from datetime import datetime, timedelta, timezone
 
-from ..http import HubSpotError, NotFound
+from ..http import Forbidden, HubSpotError, NotFound
 from ..storage import PartWriter
 from .base import Context, PagedListStep, Step, gather_limited, iter_part_records
 from .crm import ENGAGEMENT_OBJECTS, obj_dir
@@ -43,20 +43,31 @@ async def copy_file(ctx: Context, meta: dict) -> dict:
     if existing is not None and (expected is None or int(expected) == existing):
         return {"key": ctx.storage.uri(rel), "status": "exists", "bytes": existing}
     try:
-        url = None
-        access = str(meta.get("access") or "")
-        if meta.get("url") and access.startswith("PUBLIC"):
-            url = meta["url"]
-        else:
+        # Always download via a signed URL: it serves the original bytes. The public
+        # CDN url (meta["url"]) can serve a re-compressed image or even an HTML page,
+        # so it is only a fallback when HubSpot won't sign the file.
+        url, source = None, "signed"
+        try:
             signed = await ctx.client.get(f"/files/v3/files/{meta['id']}/signed-url")
             url = (signed or {}).get("url")
+        except (NotFound, Forbidden) as exc:
+            if not meta.get("url"):
+                raise
+            log.warning("file %s: no signed URL (%s), using the public URL", meta.get("id"), exc.status)
+        if not url and meta.get("url"):
+            url, source = meta["url"], "public"
         if not url:
             return {"status": "no_url"}
         with tempfile.NamedTemporaryFile(prefix="hsfile-", dir=None) as tmp:
             size = await ctx.client.download_to_file(url, tmp)
             ctype = mimetypes.guess_type(rel)[0] or "application/octet-stream"
             await ctx.storage.put_file(rel, tmp.name, ctype)
-        return {"key": ctx.storage.uri(rel), "status": "copied", "bytes": size}
+        res = {"key": ctx.storage.uri(rel), "status": "copied", "bytes": size, "source": source}
+        if expected is not None and int(expected) != size:
+            log.warning("file %s: SIZE MISMATCH, HubSpot reports %s bytes but %d were downloaded (%s URL)",
+                        meta.get("id"), expected, size, source)
+            res.update(status="size_mismatch", expected_bytes=int(expected))
+        return res
     except NotFound:
         return {"status": "not_found"}
     except HubSpotError as exc:
@@ -80,6 +91,7 @@ class FilesStep(Step):
         total = state.get("records", 0)
         nbytes = state.get("bytes", 0)
         failed = state.get("failed", 0)
+        size_mismatches = state.get("size_mismatches", 0)
         windows: list[list[int]] = state.get("windows") or _initial_windows(ctx.cfg.files_start_year)
         wi = state.get("window_index", 0)
         cursor = state.get("cursor")
@@ -98,8 +110,10 @@ class FilesStep(Step):
                 results = await gather_limited([copy_file(ctx, m) for m in page], conc)
                 for meta, res in zip(page, results):
                     meta["_export"] = res
-                    nbytes += res.get("bytes", 0) if res.get("status") == "copied" else 0
-                    failed += 0 if res.get("status") in ("copied", "exists") else 1
+                    status = res.get("status")
+                    nbytes += res.get("bytes", 0) if status in ("copied", "size_mismatch") else 0
+                    size_mismatches += status == "size_mismatch"
+                    failed += 0 if status in ("copied", "exists", "size_mismatch") else 1
                 writer.add(page)
                 last = cursor is None and wi == len(windows) - 1
                 if writer.full or last:
@@ -107,15 +121,18 @@ class FilesStep(Step):
                     # If this window is finished, the checkpoint points at the next one.
                     await self.checkpoint(ctx, windows=windows, window_index=wi if cursor else wi + 1,
                                           cursor=cursor, next_part=writer.next_part, records=total,
-                                          bytes=nbytes, failed=failed)
+                                          bytes=nbytes, failed=failed, size_mismatches=size_mismatches)
                     self.log.info("files: %d files (%d MB copied, %d not copied)", total, nbytes // 2**20, failed)
             wi += 1
             cursor = None
         if writer.buffer:
             total += await writer.flush()
         await self.checkpoint(ctx, windows=windows, window_index=wi, cursor=None, next_part=writer.next_part,
-                              records=total, bytes=nbytes, failed=failed)
-        return {"records": total, "bytes": nbytes, "failed": failed}
+                              records=total, bytes=nbytes, failed=failed, size_mismatches=size_mismatches)
+        if size_mismatches:
+            self.log.warning("files: %d files differ in size from what HubSpot reports (see SIZE MISMATCH lines)",
+                             size_mismatches)
+        return {"records": total, "bytes": nbytes, "failed": failed, "size_mismatches": size_mismatches}
 
     async def _over_cap(self, ctx: Context, params: dict) -> bool:
         try:
@@ -166,7 +183,7 @@ class AttachmentFilesStep(Step):
                         ids.update(x.strip() for x in str(raw).split(";") if x.strip())
                 metas = await gather_limited([self._one(ctx, fid) for fid in sorted(ids)], ctx.cfg.file_download_concurrency * 2)
                 metas = [m for m in metas if m]
-                missing += sum(1 for m in metas if m["_export"].get("status") not in ("copied", "exists"))
+                missing += sum(1 for m in metas if m["_export"].get("status") not in ("copied", "exists", "size_mismatch"))
                 writer.next_part = idx
                 writer.add(metas)
                 total += await writer.flush()

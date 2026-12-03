@@ -22,6 +22,7 @@ N_CONTACTS = 1234
 N_COMPANIES = 260
 N_NOTES = 150
 N_FILES = 230
+FILE_SIZE = 64
 N_THREADS = 30
 
 state = {"fail_contacts_after_lists": None, "list_calls": 0, "sent_429": False, "sent_500": False}
@@ -44,7 +45,11 @@ def handler(req: httpx.Request) -> httpx.Response:
         "X-HubSpot-RateLimit-Remaining": "150", "X-HubSpot-RateLimit-Daily-Remaining": "500000"})
 
     if req.url.host == "cdn.example.com":
-        return httpx.Response(200, content=f"blob {path}".encode() * 10)
+        # Like the real CDN: signed URLs serve the original file; the public URL can
+        # serve something else (a re-compressed image, or an HTML page).
+        if path.startswith("/signed/"):
+            return httpx.Response(200, content=f"original {path}".encode().ljust(FILE_SIZE, b"."))
+        return httpx.Response(200, content=b"<!DOCTYPE html><html>not the file</html>")
 
     # Rejected key: at startup ("bad-token"), or revoked part-way through a run
     unauthorized = j({"status": "error", "category": "INVALID_AUTHENTICATION",
@@ -136,7 +141,7 @@ def handler(req: httpx.Request) -> httpx.Response:
     if path == "/files/v3/files/search":
         lo, hi = p.get("createdAtGte"), p.get("createdAtLte")
         files = [{"id": str(i), "name": f"file {i}", "extension": "txt", "access": "PRIVATE" if i % 2 else "PUBLIC_INDEXABLE",
-                  "url": f"https://cdn.example.com/f/{i}.txt", "createdAt": "2024-03-05T00:00:00.000Z"}
+                  "url": f"https://cdn.example.com/f/{i}.txt", "size": FILE_SIZE, "createdAt": "2024-03-05T00:00:00.000Z"}
                  for i in range(N_FILES)]
         files = [f for f in files if lo <= f["createdAt"] <= hi]
         if p.get("after") == "9999":
@@ -147,7 +152,8 @@ def handler(req: httpx.Request) -> httpx.Response:
         return j({"url": f"https://cdn.example.com/signed/{fid}?sig=abc"})
     if path.startswith("/files/v3/files/"):
         fid = path.split("/")[4]
-        return j({"id": fid, "name": f"attach {fid}", "extension": "pdf", "access": "HIDDEN_PRIVATE"})
+        return j({"id": fid, "name": f"attach {fid}", "extension": "pdf", "access": "HIDDEN_PRIVATE",
+                  "size": FILE_SIZE})
     if path == "/files/v3/folders/search":
         return j({"results": [{"id": "1", "name": "root"}]})
 
@@ -304,7 +310,10 @@ def main() -> None:
     assert len(assoc) == N_COMPANIES // 2, len(assoc)
     files_meta = read_parts(root, "files/metadata")
     assert len(files_meta) == N_FILES and all(f["_export"]["status"] == "copied" for f in files_meta)
-    assert len(list((root / "files" / "blobs").iterdir())) == N_FILES + 3  # + 3 hidden attachments
+    blobs = [f for f in (root / "files" / "blobs").rglob("*") if f.is_file()]
+    assert len(blobs) == N_FILES + 3, len(blobs)  # + 3 hidden attachments
+    assert all(b.stat().st_size == FILE_SIZE and b.read_bytes().startswith(b"original") for b in blobs), \
+        "file contents must come from the signed URL (original bytes), not the public CDN url"
     msgs = read_parts(root, "conversations/messages/active")
     assert len(msgs) == N_THREADS * 3
     assert (root / "cms/source/published/my-theme/templates/home.html").exists()
