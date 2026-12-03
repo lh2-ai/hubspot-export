@@ -33,12 +33,20 @@ RETRYABLE_STATUS = {408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524}
 SEARCH_PATH = re.compile(r"^/crm/v3/objects/[^/]+/search")
 
 
+# HubSpot echoes the start of the key in some errors ("This oauth-token (pat-na2-1234...)").
+_TOKEN_FRAGMENT = re.compile(r"\bpat-[a-z]{2}\d-[0-9a-f-]+", re.I)
+
+
+def redact(text: str) -> str:
+    return _TOKEN_FRAGMENT.sub("pat-***", text or "")
+
+
 class HubSpotError(Exception):
     def __init__(self, status: int, method: str, path: str, body: str):
         self.status = status
         self.method = method
         self.path = path
-        self.body = body[:2000]
+        self.body = redact(body)[:2000]
         super().__init__(f"HubSpot {method} {path} -> {status}: {self.body[:500]}")
 
 
@@ -47,7 +55,7 @@ class NotFound(HubSpotError):
 
 
 _GRANULAR = re.compile(r'"requiredGranularScopes"\s*:\s*\[([^\]]*)\]')
-_ONE_OF = re.compile(r"requires one of:?\s*\[([^\]]*)\]")
+_ONE_OF = re.compile(r"requires (?:one|any|all) of:?\s*\[([^\]]*)\]")
 
 
 def required_scopes(body: str) -> list[str]:
@@ -84,7 +92,7 @@ class AuthenticationFailed(Exception):
     """
 
     def __init__(self, method: str, path: str, body: str):
-        self.method, self.path, self.body = method, path, body[:500]
+        self.method, self.path, self.body = method, path, redact(body)[:500]
         super().__init__(f"HubSpot rejected the API key (401) on {method} {path}: {self.body[:300]}")
 
 
@@ -366,18 +374,21 @@ class HubSpotClient:
 
     # ---------------------------------------------------------------- download
 
-    async def download_to_file(self, url: str, fh) -> int:
+    async def download_to_file(self, url: str, fh, *, authenticated: bool = False) -> int:
         """Stream a (signed / CDN) URL into an open binary file. Returns bytes written.
 
         Not counted against the API limiter; bounded by FILE_DOWNLOAD_CONCURRENCY.
+        `authenticated` sends the HubSpot key (for HubSpot-hosted URLs such as call
+        recordings); never set it for third-party hosts.
         """
+        headers = {"Authorization": f"Bearer {await self.access_token()}"} if authenticated else None
         attempt = 0
         while True:
             fh.seek(0)
             fh.truncate()
             try:
                 async with self.download_sem:
-                    async with self.download_client.stream("GET", url) as resp:
+                    async with self.download_client.stream("GET", url, headers=headers) as resp:
                         if resp.status_code in RETRYABLE_STATUS:
                             raise httpx.HTTPStatusError(f"status {resp.status_code}", request=resp.request, response=resp)
                         if resp.status_code >= 400:

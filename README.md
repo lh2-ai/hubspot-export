@@ -19,17 +19,27 @@ where it left off. All API calls share one rate limiter that is set from your po
 | Website source: themes, templates, modules, CSS/JS | `cms.source.<env>` | `cms/source/<published\|draft>/<path>` |
 | Website content: pages, landing pages, blog posts/authors/tags, HubDB tables and rows, redirects, domains | `cms.*` | `cms/...` |
 | Marketing emails (content + stats), campaigns, forms + submissions, lists + memberships, marketing events, workflows | `marketing.*` | `marketing/...` |
+| Email history: revisions, drafts, A/B variants, statistics over time, per-recipient email events, email campaigns | `marketing.email_*` | `marketing/emails/...`, `marketing/email_events/`, `marketing/email_campaigns/` |
+| Per-contact subscription (consent) status, marketing event participations, campaign assets/budget/reports, AEO, lead scoring, social | `marketing.*` | `marketing/...` |
 | Behavioral events: every event type, with occurrences | `events.*` | `events/occurrences/<eventType>/` |
+| More CRM objects: contracts, price books + items, quote templates, projects, CRM users, partner clients/services, forecasts, deal splits | `crm.<type>`, `crm.forecast_*`, `crm.deal_splits` | `crm/objects/<type>/`, `crm/forecasts/`, `crm/deal_splits/` |
+| CRM metadata: property validations, pipeline audit history + rules, association configs, object activation, object tags, list folders + size history, imports + errors, duplicates, auto-associations, limits | `crm.meta.*` | `crm/meta/...` |
+| Activity extras: call and meeting recordings (audio), call transcripts, Notetaker recaps, call dispositions, recurring task series | `activities.*` | `activities/...` |
+| Sales tools: sequences, sequence enrollments, sales email templates, meeting links | `sales.*` | `sales/...` |
+| Website extras: page and post revisions + drafts, blog comments, legacy modules, URL mappings, knowledge base | `cms.*` | `cms/...` |
+| Web analytics, reports and dashboards; tax rates, payment links; brands, currencies, data sync | `analytics.*`, `commerce.*`, `settings.*` | `analytics/`, `commerce/`, `settings/` |
 
 Format: `.jsonl.gz` is gzip-compressed JSON Lines, one API record per line, exactly as
 HubSpot returned it. Run `python3 -m hubspot_export steps` to list every step.
 
 Not exported by choice: account and security data (account details, users, teams, roles,
-login activity, security activity, audit logs).
+seats, team members, API usage, login activity, security activity, audit logs, CMS content
+audit log) and SMTP tokens.
 
-Not exported, because HubSpot has no API for it: reports and dashboards, chatflow
-definitions, sequences (the API needs a per-user id), and raw web-analytics page-view
-data. Page views are partly covered by the `e_visited_page` event type in `events`.
+Not exported, because HubSpot has no API for it: chatflow definitions, workflow enrollment
+history, snippets, documents, playbooks and the other items marked 🚫 in
+[HUBSPOT_DATA_INVENTORY.md](HUBSPOT_DATA_INVENTORY.md). That file lists every kind of
+HubSpot data, the step that exports it and the scope or plan it needs.
 
 ## How it works
 
@@ -213,6 +223,19 @@ portals, add any that can be ticked.
 | `crm.objects.forecasts.read`, `crm.schemas.forecasts.read` | Forecasts | Sales Hub Pro+ |
 | `crm.objects.deal_splits.read` | Deal splits | Sales Hub Enterprise |
 | `conversations.custom_channels.read` | Custom channel messages | Pro+ |
+| `crm.import` | Imports history and import errors | any plan (missing on the test key) |
+| `crm.pipelines.governance.read` (+ `crm.pipelines.stage_permissions.read`) | Pipeline rules, stage edit permissions | Pro+ |
+| `automation.sequences.read` | Sequences and sequence enrollments | Sales / Service Hub Pro+ |
+| `communication_preferences.statuses.batch.read` | Subscription status in batches (otherwise one call per contact) | Marketing Hub Enterprise |
+| `marketing.aeo.read` | AEO prompts, runs, recommendations (beta) | — |
+| `cms.knowledge_base.articles.read` | Knowledge base articles, categories, tags (beta) | Service Hub Pro+ |
+| `business-intelligence` | Web analytics (sources, pages, UTM) | Marketing / Content Hub Pro+ |
+| `reporting.full.read` | Reports, dashboards (beta) | Pro+ |
+| `social` | Social channels and posts (legacy API) | Marketing Hub Pro+ |
+| `data_sync.read` | Data sync connections and field mappings (beta) | Data Hub / Operations Hub |
+| `business_units_view.read` | Brands (business units) | Brands add-on |
+| `settings.currencies.read` | Company currency, exchange rates | multi-currency on |
+| `crm.objects.partner-clients.read`, `crm.objects.partner-services.read` | Partner clients and services | Solutions Partners |
 
 #### 3. Data that no Service Key scope can export
 
@@ -221,8 +244,13 @@ portals, add any that can be ticked.
   step is skipped. They would need a public OAuth app.
 - **Roles**: `/settings/v3/users/roles` returns "Account doesn't have access to roles" below
   Enterprise.
-- Anything without a public read API (e.g. reports and dashboards, chatflows, sequences
-  content) is not covered by the exporter.
+- **"Not available for public use".** HubSpot refuses these to every Service Key today, so
+  their steps end as `skipped_forbidden` with no scope named: price books, forecasts (+ types
+  and submissions), deal splits, object tags, duplicates, auto-associations, lead scoring,
+  sales email templates, URL mappings and URL redirects. The steps stay in place and start
+  working if HubSpot opens the scopes.
+- Anything without a public read API (chatflows, snippets, documents, playbooks, workflow
+  enrollment history) is not covered by the exporter.
 
 #### If a scope is missing
 
@@ -378,6 +406,12 @@ Rough call cost:
 - **Files:** 1 signed-URL call per file (public files too: their public CDN URL can serve a re-compressed image, so contents always come from a signed URL). The download itself isn't counted
   against the API limit.
 - **Conversations:** 1 call per thread for its messages.
+- **Per contact** (`EXPORT_PER_CONTACT=true`): subscription status costs 1 call per contact
+  when the batch API isn't on the plan (1 call per 100 contacts with it), and sequence
+  enrollments 1 call per contact. On a portal with 1M contacts that's up to 2M calls, so
+  several days on a Professional daily limit; set `EXPORT_PER_CONTACT=false` to skip them.
+- **Per record extras:** 1 call per email, page or post for drafts and revisions; 1 call
+  per call/meeting that has a transcript, for transcripts and recaps.
 
 1M contacts at 190/10s works out to about 20k calls, roughly 20 minutes. Files and
 conversations are usually what take longest.

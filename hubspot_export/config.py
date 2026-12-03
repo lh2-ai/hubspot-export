@@ -143,6 +143,10 @@ class Config:
     events_occurred_after: str | None = None  # ISO timestamp lower bound for events export
     cms_source_root_folders: list[str] = field(default_factory=list)  # seed folders if root listing fails
     files_start_year: int = 2006             # earliest year scanned for File Manager files
+    history_start_year: int = 2006           # earliest year for email statistics and web analytics
+    # One API call per contact: subscription status (when the batch API isn't on the plan)
+    # and sequence enrollments. Turn off for very large portals if the daily limit is tight.
+    export_per_contact: bool = True
     log_dir: str = "./logs"
     log_level: str = "INFO"
     log_upload_interval_sec: int = 300
@@ -204,6 +208,8 @@ class Config:
             events_occurred_after=_env("EVENTS_OCCURRED_AFTER"),
             cms_source_root_folders=_list("CMS_SOURCE_ROOT_FOLDERS"),
             files_start_year=_int("FILES_START_YEAR", 2006),
+            history_start_year=_int("HISTORY_START_YEAR", 2006),
+            export_per_contact=_bool("EXPORT_PER_CONTACT", True),
             log_dir=_env("LOG_DIR", "./logs"),  # type: ignore[arg-type]
             log_level=(_env("LOG_LEVEL", "INFO") or "INFO").upper(),
             log_upload_interval_sec=_int("LOG_UPLOAD_INTERVAL_SEC", 300),

@@ -29,10 +29,14 @@ PLAN_LIMIT = re.compile(r"(doesn.t|does not) have access|not available (for|on|i
 
 
 def all_steps(ctx: Context) -> list[Step]:
-    from .steps import cms, conversations, crm, events, files, marketing, settings
+    from .steps import analytics, cms, conversations, crm, crm_extras, events, files, marketing, sales, settings
 
     steps: list[Step] = []
     steps += crm.build_crm_steps(ctx)
+    steps += crm_extras.build_meta_steps(ctx)
+    steps += crm_extras.build_activity_steps(ctx)
+    steps += sales.build_steps(ctx)
+    steps += analytics.build_steps(ctx)
     steps += settings.build_steps(ctx)
     steps += files.build_steps(ctx)
     steps += conversations.build_steps(ctx)
