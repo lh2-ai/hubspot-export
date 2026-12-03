@@ -1,7 +1,7 @@
 # Export checklist
 
 After an export runs for a customer, tick off each item once it's present in
-`<S3_URI>/<RUN_ID>/`. Items marked *(plan)* exist only if the customer's HubSpot plan includes
+`<S3_URI>/hubspot/<RUN_ID>/`. Items marked *(plan)* exist only if the customer's HubSpot plan includes
 them. Items marked *(not offered)* are refused to every Service Key today ("not available for
 public use"); expect them to be missing.
 

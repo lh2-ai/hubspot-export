@@ -6,7 +6,7 @@ where it left off. All API calls share one rate limiter that is set from your po
 
 ## What gets exported
 
-| Area | Step ids | Output (under `$S3_URI/$RUN_ID/`) |
+| Area | Step ids | Output (under `$S3_URI/hubspot/$RUN_ID/`) |
 |---|---|---|
 | CRM records, all properties: contacts, companies, deals, tickets, leads, quotes, line items, products, commerce objects, custom objects | `crm.<type>`, `crm.<type>.archived` | `crm/objects/<type>/records/part-*.jsonl.gz`, `.../archived/` |
 | Engagements: calls, emails, meetings, notes, tasks, communications, postal mail | `crm.<type>` | same as above |
@@ -285,6 +285,9 @@ Everything already exported is kept.
   `s3:ListBucket` on both `arn:aws:s3:<region>:<account>:accesspoint/<name>` and
   `.../accesspoint/<name>/object/*`. The access point policy must allow the same, and the
   bucket policy must delegate access to access points.
+- All data goes into a **`hubspot/` folder** inside whatever `S3_URI` points at (bucket root,
+  a prefix or an access point): `<S3_URI>/hubspot/<RUN_ID>/`. Change the folder name with
+  `S3_FOLDER`. It isn't added twice if `S3_URI` already ends with it.
 - Off EC2 you can use a named profile from `~/.aws` with `AWS_PROFILE=<name>` in `.env`.
 - Instance size: 2 vCPU / 4–8 GB RAM is enough. Downloaded files stream through `/tmp`,
   so it needs free disk at least as large as your biggest file × `FILE_DOWNLOAD_CONCURRENCY`.
@@ -301,7 +304,7 @@ Then fill in `.env` (it's in the folder already, `chmod 600`). The two required 
 
 ```dotenv
 HUBSPOT_API_KEY=pat-na1-...              # HubSpot Service Key token
-S3_URI=s3://your-bucket/hubspot-export  # output goes to <S3_URI>/<RUN_ID>/
+S3_URI=s3://your-bucket                  # output goes to <S3_URI>/hubspot/<RUN_ID>/
 ```
 
 Also set `HUBSPOT_REQUESTS_PER_10S` / `HUBSPOT_DAILY_LIMIT` to your tier and `S3_REGION`.
@@ -435,7 +438,7 @@ conversations are usually what take longest.
   ```
 
   ```bash
-  aws s3 sync ./design-manager "$S3_URI/$RUN_ID/cms/source/cli/"
+  aws s3 sync ./design-manager "$S3_URI/hubspot/$RUN_ID/cms/source/cli/"
   ```
 - **Event types.** `events.types` lists every event type HubSpot defines, including ones
   the account can't use. Types that return 400/403/404 are skipped individually and noted
