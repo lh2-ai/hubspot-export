@@ -376,7 +376,7 @@ Rough call cost:
 - **CRM records:** about 2 calls per 100 records (one list page plus one batch read).
   `EXPORT_PROPERTY_HISTORY=true` roughly doubles that.
 - **Associations:** about 1 call per 1,000 source records per object pair.
-- **Files:** 1 signed-URL call per private file. The download itself isn't counted
+- **Files:** 1 signed-URL call per file (public files too: their public CDN URL can serve a re-compressed image, so contents always come from a signed URL). The download itself isn't counted
   against the API limit.
 - **Conversations:** 1 call per thread for its messages.
 
