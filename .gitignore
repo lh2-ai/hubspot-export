@@ -1,0 +1,5 @@
+.env
+logs/
+export-output/
+__pycache__/
+seed/created/
