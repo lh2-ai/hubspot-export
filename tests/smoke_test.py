@@ -24,6 +24,8 @@ N_NOTES = 150
 N_FILES = 230
 FILE_SIZE = 64
 N_THREADS = 30
+N_EMAIL_EVENTS = 2500
+N_COMMENTS = 250
 
 state = {"fail_contacts_after_lists": None, "list_calls": 0, "sent_429": False, "sent_500": False}
 
@@ -210,15 +212,58 @@ def handler(req: httpx.Request) -> httpx.Response:
         if p.get("eventType") == "e_forbidden":
             return j({"message": "no access"}, 403)
         return j(page([{"id": f"{p.get('eventType')}-{i}"} for i in range(250)], req))
-    if path.startswith("/account-info/v3/activity/audit-logs"):
+    if path == "/cms/v3/hubdb/tables":
         return j({"status": "error", "message": "This app hasn't been granted all required scopes",
                   "errors": [{"message": "One or more of the following scopes are required.",
-                              "context": {"requiredGranularScopes": ["account-info.security.read",
-                                                                     "account.audit_logs.read"]}}]}, 403)
-    if path.startswith("/account-info/v3/activity/"):
-        if p.get("after") == "MC0w":
-            return j({"results": [], "paging": {"next": {"after": "MC0w"}}})
-        return j({"results": [{"id": str(i)} for i in range(5)], "paging": {"next": {"after": "MC0w"}}})
+                              "context": {"requiredGranularScopes": ["hubdb.tables.read", "hubdb.rows.read"]}}]},
+                 403)
+
+    # Legacy email events: token paging ({hasMore, offset: next token})
+    if path == "/email/public/v1/events":
+        start = int(p.get("offset", "0") or 0)
+        lim = int(p.get("limit", "100"))
+        evs = [{"id": f"ev{i}", "type": "OPEN"} for i in range(start, min(start + lim, N_EMAIL_EVENTS))]
+        more = start + lim < N_EMAIL_EVENTS
+        return j({"events": evs, "hasMore": more, "offset": str(start + lim) if more else "end"})
+    if path == "/email/public/v1/campaigns/by-id":
+        return j({"campaigns": [{"id": 11}, {"id": 12}], "hasMore": False, "offset": "x"})
+    # COS v2 style: {objects, total, offset: this page's offset}
+    if path in ("/comments/v3/comments", "/content/api/v4/custom_widgets"):
+        n = N_COMMENTS if path.startswith("/comments") else 2
+        off, lim = int(p.get("offset", "0")), int(p.get("limit", "20"))
+        return j({"objects": [{"id": i} for i in range(off, min(off + lim, n))], "total": n, "offset": off, "limit": lim})
+    # Marketing emails (one A/B test), drafts (one email has none), A/B variant
+    if path == "/marketing/v3/emails":
+        if p.get("archived") == "true":
+            return j({"results": []})
+        return j(page([{"id": "m1", "isAb": False}, {"id": "m2", "isAb": True}, {"id": "m3", "isAb": False}], req))
+    if path.startswith("/marketing/v3/emails/") and path.endswith("/draft"):
+        if "/m3/" in path:
+            return j({"message": "no draft"}, 404)
+        return j({"id": path.split("/")[4], "content": {}})
+    if path.endswith("/ab-test/get-variation"):
+        return j({"id": "m2-b"})
+    # Subscription status: batch API not on the plan -> one call per contact
+    if path == "/communication-preferences/v4/statuses/batch/read":
+        return j({"status": "error", "message": "This app hasn't been granted all required scopes",
+                  "errors": [{"context": {"requiredGranularScopes": ["communication_preferences.statuses.batch.read"]}}]},
+                 403)
+    if path.startswith("/communication-preferences/v3/status/email/"):
+        return j({"recipient": path.rsplit("/", 1)[1], "subscriptionStatuses": []})
+    # Not offered to Service Keys at all
+    if path.startswith("/crm/object-tags/"):
+        return j({"status": "error", "message": "The scope needed for this API call isn't available for public use."},
+                 403)
+    # Like HubSpot: the CMS pages API ignores archived=true and returns live pages too
+    if path == "/cms/v3/pages/site-pages":
+        return j(page([{"id": "p1", "archivedAt": "1970-01-01T00:00:00Z"}, {"id": "p2", "archivedAt": "1970-01-01T00:00:00Z"},
+                       {"id": "p3", "archivedAt": "2025-05-01T10:00:00Z", "archivedInDashboard": True}], req))
+    if path.startswith("/cms/v3/pages/site-pages/") and path.endswith("/revisions"):
+        resp = page([{"id": f"r{i}"} for i in range(30)], req)
+        resp["total"] = 30
+        return j(resp)
+    if path == "/automation/v3/workflows":
+        return j({"workflows": [{"id": 1}, {"id": 2}]})
 
     # Everything else: empty list
     return j({"results": []})
@@ -321,19 +366,44 @@ def main() -> None:
     assert len(read_parts(root, "marketing/form_submissions/f1")) == 120
     assert len(read_parts(root, "marketing/marketing_events")) == 1
     assert len(read_parts(root, "events/occurrences/pe123_signup")) == 250
+    events = read_parts(root, "marketing/email_events")
+    assert len(events) == N_EMAIL_EVENTS == len({e["id"] for e in events}), len(events)
+    comments = read_parts(root, "cms/blog_comments")
+    assert len(comments) == N_COMMENTS == len({c["id"] for c in comments}), len(comments)
+    assert len(read_parts(root, "cms/legacy_modules")) == 2
+    assert [r["id"] for r in read_parts(root, "cms/site_pages/archived")] == ["p3"], "only really archived pages"
+    for pid in ("p1", "p2", "p3"):  # p3 is listed as active and archived: revisions read once, all 30
+        revs = read_parts(root, f"cms/site_pages/revisions/{pid}")
+        assert len(revs) == 30 == len({r["id"] for r in revs}), (pid, len(revs))
+    subs = read_parts(root, "marketing/subscription_statuses")
+    assert len(subs) == N_CONTACTS, len(subs)  # fell back to one call per contact
+    drafts = read_parts(root, "marketing/emails/drafts")
+    assert sorted(d["_parentId"] for d in drafts) == ["m1", "m2"], drafts
+    assert [v["_parentId"] for v in read_parts(root, "marketing/emails/ab_variants")] == ["m2"]
+    assert len(read_parts(root, "marketing/workflows_v3/details")) == 2
+    assert len(read_parts(root, "marketing/email_campaigns/details")) == 2
+    assert sorted(f.name for f in (root / "crm/meta/limits").glob("*.json")) == sorted(
+        f"{n.replace('/', '_')}.json" for n in ["records", "custom-properties", "calculated-properties", "pipelines",
+                                                  "custom-object-types", "associations/labels"])
+    assert len(list((root / "crm/meta/property_validations").glob("*.json"))) == 4
     states = {p.stem: json.loads(p.read_text())["status"] for p in (root / "_state").glob("*.json") if not p.stem.startswith("_")}
-    assert states["audit.audit_logs"] == "skipped_forbidden"
+    assert states["crm.meta.object_tags"] == "skipped_forbidden", states["crm.meta.object_tags"]
+    sub_state = json.loads((root / "_state" / "marketing.subscription_statuses.json").read_text())
+    assert sub_state["mode"] == "per_contact", sub_state
+    assert states["cms.hubdb.tables"] == "skipped_forbidden"
     assert states["cms.source.draft"] in ("skipped_unavailable",), states["cms.source.draft"]
     assert rc2 == 0, rc2
     manifest = json.loads((root / "_manifest.json").read_text())
     print("manifest status counts:", manifest["status_counts"])
     print("count mismatches:", manifest["count_mismatches"])
     print("missing scopes:", manifest["missing_scopes"])
-    assert manifest["missing_scopes"]["scopes"].get("account-info.security.read | account.audit_logs.read") == \
-        ["audit.audit_logs"], manifest["missing_scopes"]
-    assert manifest["steps"]["audit.audit_logs"]["missing_scopes"] == ["account-info.security.read",
-                                                                      "account.audit_logs.read"]
-    assert "MISSING SCOPES:" in log_text() and "account-info.security.read or account.audit_logs.read" in log_text()
+    assert manifest["missing_scopes"]["scopes"].get("hubdb.tables.read | hubdb.rows.read") == \
+        ["cms.hubdb.tables"], manifest["missing_scopes"]
+    assert manifest["steps"]["cms.hubdb.tables"]["missing_scopes"] == ["hubdb.tables.read", "hubdb.rows.read"]
+    assert "MISSING SCOPES:" in log_text() and "hubdb.tables.read or hubdb.rows.read" in log_text()
+    assert not any(k.startswith(("audit.", "settings.users", "settings.teams", "settings.roles", "settings.account"))
+                   for k in states), "account and security data must not be exported"
+    assert not (root / "audit").exists()
     assert set(manifest["count_mismatches"]) == {"crm.custom_pets", "marketing.list_memberships"}, manifest["count_mismatches"]
     full = {p.stem: json.loads(p.read_text()) for p in (root / "_state").glob("*.json") if not p.stem.startswith("_")}
     assert full["crm.contacts"]["count_check"] == {"expected": N_CONTACTS, "exported": N_CONTACTS, "ok": True,

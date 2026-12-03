@@ -1,6 +1,6 @@
 """Step framework and generic step types.
 
-A step is one retryable unit of work (e.g. "crm.contacts", "files", "audit.logins").
+A step is one retryable unit of work (e.g. "crm.contacts", "files", "events.types").
 Steps checkpoint their progress (cursor + next part number) after every part they
 write, so a crashed or stopped run continues where it left off when re-run with the
 same RUN_ID. Finished steps are skipped on re-run unless reset.
@@ -151,8 +151,10 @@ class PagedListStep(Step):
         deps=(),
         description: str = "",
         transform: Callable[[dict], dict] | None = None,
+        keep: Callable[[dict], bool] | None = None,
     ):
         super().__init__(step_id, deps, description)
+        self.keep = keep  # filter; when set, HubSpot's total no longer applies, so no count check
         self.paths = [path] if isinstance(path, str) else list(path)
         self.out = out
         self.params = params or {}
@@ -186,8 +188,10 @@ class PagedListStep(Step):
         async for records, cursor in self._pages(ctx, path, cursor, meta):
             if self.transform:
                 records = [self.transform(r) for r in records]
+            if self.keep:
+                records = [r for r in records if self.keep(r)]
             writer.add(records)
-            if "total" in meta:
+            if "total" in meta and not self.keep:
                 expected = meta["total"]
             if writer.full or cursor is None:
                 total += await writer.flush()
@@ -216,6 +220,29 @@ class PagedListStep(Step):
                 has_more = bool(data.get("hasMore")) and bool(records)
                 offset = data.get("offset", offset + len(records))
                 yield records, (offset if has_more else None)
+                if not has_more:
+                    return
+        elif self.paging == "offset_get":
+            # Legacy GET endpoints. Two flavours: {hasMore, offset: <next token>} (email events,
+            # email campaigns) or {total, offset: <this page's offset>} (COS v2 content APIs).
+            offset = cursor
+            while True:
+                params = {**self.params, "limit": self.limit}
+                if offset is not None:
+                    params["offset"] = offset
+                data = await client.get(path, params)
+                records = results_of(data, self.results_key, "GET", path)
+                if "hasMore" in data:
+                    nxt = data.get("offset")
+                    has_more = bool(data.get("hasMore")) and nxt is not None and nxt != offset
+                else:
+                    total_n = data.get("total")
+                    if isinstance(total_n, int):
+                        meta["total"] = total_n
+                    nxt = int(data.get("offset") or offset or 0) + len(records)
+                    has_more = bool(records) and isinstance(total_n, int) and nxt < total_n
+                offset = nxt if has_more else None
+                yield records, offset
                 if not has_more:
                     return
         else:
@@ -258,7 +285,7 @@ class PerParentStep(Step):
     async def run(self, ctx: Context, state: dict) -> dict:
         from ..http import HubSpotError
 
-        parent_ids = await self.parents(ctx)
+        parent_ids = list(dict.fromkeys(str(p) for p in await self.parents(ctx)))  # de-duplicated, in order
         done: set[str] = set(state.get("done_parents", []))
         inprog: dict[str, dict] = dict(state.get("in_progress", {}))
         total = state.get("records", 0)
@@ -331,3 +358,118 @@ async def ids_from_parts(ctx: Context, base: str, id_key: str = "id") -> list[st
     async for _, recs in iter_part_records(ctx, base):
         ids.extend(str(r[id_key]) for r in recs if r.get(id_key) is not None)
     return ids
+
+
+async def ids_where(ctx: Context, base: str, pred: Callable[[dict], Any], key: Callable[[dict], Any] | None = None
+                    ) -> list[str]:
+    """Ids (or `key(record)`) of the records in `base` for which `pred(record)` is truthy."""
+    out: list[str] = []
+    async for _, recs in iter_part_records(ctx, base):
+        for r in recs:
+            if pred(r):
+                v = key(r) if key else r.get("id")
+                if v not in (None, ""):
+                    out.append(str(v))
+    return out
+
+
+def prop(rec: dict, name: str) -> Any:
+    """A CRM record property value (None, "" and "false" count as empty)."""
+    v = (rec.get("properties") or {}).get(name)
+    return None if v in (None, "", "false") else v
+
+
+class PerIdJsonStep(Step):
+    """One GET per id (read from another step's output); responses saved as records.
+
+    Each record is the response object plus `_parentId`, or {"_parentId", "data"} when the
+    response isn't an object. Ids are processed in order, `records_per_part` per part, and
+    the checkpoint is the index of the next id, so a retry continues where it stopped.
+    Statuses in `tolerate` (e.g. 404 "this record has no recap") are counted and skipped.
+    The first 403 stops the step (missing scope / plan), like any other step.
+    """
+
+    def __init__(self, step_id: str, out: str, ids: Callable[[Context], Awaitable[list[str]]],
+                 path: Callable[[str], str], *, params: Callable[[str], dict] | dict | None = None,
+                 tolerate: tuple[int, ...] = (404,), deps=(), description: str = "", concurrency: int = 8):
+        super().__init__(step_id, deps, description)
+        self.out, self.ids, self.path, self.params = out, ids, path, params
+        self.tolerate, self.concurrency = tolerate, concurrency
+
+    async def run(self, ctx: Context, state: dict) -> dict:
+        from ..http import HubSpotError
+
+        all_ids = sorted(set(await self.ids(ctx)), key=lambda x: (len(x), x))
+        start = state.get("next_index", 0)
+        total, missing = state.get("records", 0), state.get("not_found", 0)
+        writer = PartWriter(ctx.storage, self.out, 10**9, state.get("next_part", 0))
+        self.log.info("%s: %d ids (%d already done)", self.id, len(all_ids), min(start, len(all_ids)))
+
+        async def one(i: str) -> dict | None:
+            params = self.params(i) if callable(self.params) else self.params
+            try:
+                data = await ctx.client.get(self.path(i), params)
+            except HubSpotError as exc:
+                if exc.status in self.tolerate:
+                    return None
+                raise
+            return {"_parentId": i, **data} if isinstance(data, dict) else {"_parentId": i, "data": data}
+
+        n = ctx.cfg.records_per_part
+        for lo in range(start, len(all_ids), n):
+            got = await gather_limited([one(i) for i in all_ids[lo:lo + n]], self.concurrency)
+            recs = [g for g in got if g is not None]
+            missing += len(got) - len(recs)
+            if recs:
+                writer.add(recs)
+                total += await writer.flush()
+            await self.checkpoint(ctx, next_index=lo + n, next_part=writer.next_part, records=total,
+                                  not_found=missing, ids_total=len(all_ids))
+        return {"records": total, "ids_total": len(all_ids), "not_found": missing}
+
+
+class MultiJsonStep(Step):
+    """Several GETs saved as `<out_dir>/<name>.json`, for small related endpoints.
+
+    `items` is a list of (name, path, params) or a coroutine function returning one.
+    Statuses in `tolerate` skip that item (noted in the result). A 403 before anything is
+    saved skips the whole step as forbidden; a 403 after that skips only that item. Any
+    other error fails the step.
+    Items already saved are not fetched again on retry.
+    """
+
+    def __init__(self, step_id: str, out_dir: str, items, *, tolerate: tuple[int, ...] = (400, 404), deps=(),
+                 description: str = ""):
+        super().__init__(step_id, deps, description)
+        self.out_dir, self.items, self.tolerate = out_dir, items, tolerate
+
+    async def run(self, ctx: Context, state: dict) -> dict:
+        from ..http import Forbidden, HubSpotError
+
+        items = await self.items(ctx) if callable(self.items) else self.items
+        saved: list[str] = list(state.get("saved", []))
+        skipped: dict[str, int] = dict(state.get("skipped_items", {}))
+        forbidden: Forbidden | None = None
+        for name, path, params in items:
+            if name in saved:
+                continue
+            try:
+                data = await ctx.client.get(path, params)
+            except Forbidden as exc:
+                if not saved:  # first item forbidden: the key lacks this scope, don't try the rest
+                    raise
+                forbidden = forbidden or exc
+                skipped[name] = 403
+                continue
+            except HubSpotError as exc:
+                if exc.status not in self.tolerate:
+                    raise
+                skipped[name] = exc.status
+                self.log.warning("%s: %s skipped, HubSpot returned %s: %s", self.id, name, exc.status, exc.body[:200])
+                continue
+            await ctx.storage.put_json(f"{self.out_dir}/{name}.json", data)
+            saved.append(name)
+            await self.checkpoint(ctx, saved=saved, skipped_items=skipped)
+        if forbidden is not None and not saved:
+            raise forbidden
+        return {"records": len(saved), "saved": saved, "skipped_items": skipped}

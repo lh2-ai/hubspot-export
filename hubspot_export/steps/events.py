@@ -1,4 +1,4 @@
-"""Behavioral events (custom + HubSpot-defined event types) and account audit logs."""
+"""Behavioral events (custom + HubSpot-defined event types)."""
 from __future__ import annotations
 
 from ..http import results_of
@@ -24,9 +24,4 @@ def build_steps(ctx: Context) -> list[Step]:
         PerParentStep("events.occurrences", "events/occurrences", _event_types,
                       lambda _t: "/events/v3/events/", params=lambda t: {"eventType": t, **params},
                       deps=("events.types",), limit=100, tolerate_statuses=(400, 403, 404)),
-        # Account activity (Enterprise only; others will show as skipped_forbidden)
-        PagedListStep("audit.audit_logs", "/account-info/v3/activity/audit-logs", "audit/audit_logs", limit=100),
-        PagedListStep("audit.login_activity", "/account-info/v3/activity/login", "audit/login_activity", limit=100),
-        PagedListStep("audit.security_activity", "/account-info/v3/activity/security", "audit/security_activity",
-                      limit=100),
     ]

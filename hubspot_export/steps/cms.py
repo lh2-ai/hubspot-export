@@ -6,7 +6,7 @@ import asyncio
 from urllib.parse import quote
 
 from ..http import AuthenticationFailed, HubSpotError, NotFound
-from .base import Context, PagedListStep, PerParentStep, Step, StepSkipped, ids_from_parts
+from .base import Context, JsonStep, PagedListStep, PerIdJsonStep, PerParentStep, Step, StepSkipped, ids_from_parts
 
 SRC = "/cms/v3/source-code"
 
@@ -103,6 +103,17 @@ async def _hubdb_table_ids(ctx: Context) -> list[str]:
     return await ids_from_parts(ctx, "cms/hubdb/tables")
 
 
+def _really_archived(rec: dict) -> bool:
+    at = str(rec.get("archivedAt") or "")
+    return bool(rec.get("archivedInDashboard")) or (bool(at) and not at.startswith("1970-01-01"))
+
+
+def _ids_of(out: str):
+    async def ids(ctx: Context) -> list[str]:
+        return await ids_from_parts(ctx, f"{out}/active") + await ids_from_parts(ctx, f"{out}/archived")
+    return ids
+
+
 def build_steps(ctx: Context) -> list[Step]:
     steps: list[Step] = [SourceCodeStep(env) for env in ctx.cfg.cms_source_environments]
     lists = [
@@ -116,7 +127,10 @@ def build_steps(ctx: Context) -> list[Step]:
     for sid, path, out in lists:
         steps.append(PagedListStep(sid, path, f"{out}/active", limit=100))
         if ctx.cfg.export_archived:
-            steps.append(PagedListStep(f"{sid}.archived", path, f"{out}/archived", params={"archived": True}, limit=100))
+            # The CMS APIs ignore archived=true and return live content too (archivedAt 1970-01-01),
+            # so keep only records that really are archived.
+            steps.append(PagedListStep(f"{sid}.archived", path, f"{out}/archived", params={"archived": True}, limit=100,
+                                       keep=_really_archived))
     steps += [
         PagedListStep("cms.blogs", "/cms/v3/blog-settings/settings", "cms/blogs", limit=100),
         PagedListStep("cms.url_redirects", ["/cms/v3/url-redirects", "/cms/url-redirects/v3"], "cms/url_redirects",
@@ -128,5 +142,25 @@ def build_steps(ctx: Context) -> list[Step]:
                       lambda tid: f"/cms/v3/hubdb/tables/{tid}/rows", deps=("cms.hubdb.tables",), limit=100),
         PerParentStep("cms.hubdb.rows_draft", "cms/hubdb/rows_draft", _hubdb_table_ids,
                       lambda tid: f"/cms/v3/hubdb/tables/{tid}/rows/draft", deps=("cms.hubdb.tables",), limit=100),
+        PagedListStep("cms.blog_comments", "/comments/v3/comments", "cms/blog_comments", results_key="objects",
+                      paging="offset_get", limit=100),
+        PagedListStep("cms.legacy_modules", "/content/api/v4/custom_widgets", "cms/legacy_modules",
+                      results_key="objects", paging="offset_get", limit=100),
+        JsonStep("cms.url_mappings", "/url-mappings/2026-09/url-mappings", "cms/url_mappings.json"),
     ]
+    kb = "/cms/knowledge-base/2027-03-beta"
+    steps += [PagedListStep(f"cms.knowledge_base.{n}", f"{kb}/{seg}", f"cms/knowledge_base/{n}", limit=100)
+              for n, seg in (("knowledge_bases", "knowledge-bases"), ("articles", "articles"),
+                             ("categories", "categories"), ("tags", "tags"))]
+    # Revision history and unpublished drafts of every page and blog post
+    for sid, path, out in (("cms.site_pages", "/cms/v3/pages/site-pages", "cms/site_pages"),
+                           ("cms.landing_pages", "/cms/v3/pages/landing-pages", "cms/landing_pages"),
+                           ("cms.blog_posts", "/cms/v3/blogs/posts", "cms/blog_posts")):
+        deps = (sid,) + ((f"{sid}.archived",) if ctx.cfg.export_archived else ())
+        steps += [
+            PerParentStep(f"{sid}.revisions", f"{out}/revisions", _ids_of(out),
+                          lambda pid, path=path: f"{path}/{pid}/revisions", deps=deps, limit=25),  # API max 25
+            PerIdJsonStep(f"{sid}.drafts", f"{out}/drafts", _ids_of(out), lambda pid, path=path: f"{path}/{pid}/draft",
+                          deps=deps, description="unpublished drafts"),
+        ]
     return steps

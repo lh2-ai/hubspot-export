@@ -15,6 +15,8 @@ CORE_OBJECTS = [
     "companies", "contacts", "deals", "tickets", "leads", "quotes", "line_items", "products",
     "invoices", "subscriptions", "commerce_payments", "orders", "carts", "discounts", "fees", "taxes",
     "appointments", "courses", "listings", "services", "goal_targets", "feedback_submissions",
+    "contracts", "price_books", "price_book_items", "quote_templates", "projects", "users",
+    "partner_clients", "partner_services", "forecasts",
 ]
 log = logging.getLogger("crm")
 
@@ -24,7 +26,8 @@ ENGAGEMENT_OBJECTS = ["calls", "emails", "meetings", "notes", "tasks", "communic
 # primary objects (associations are bidirectional, so one direction is enough).
 ASSOCIATION_PRIMARY = ["companies", "contacts", "deals", "tickets", "leads", "quotes", "line_items",
                        "products", "invoices", "subscriptions", "commerce_payments", "orders", "carts",
-                       "appointments", "courses", "listings", "services", "feedback_submissions"]
+                       "appointments", "courses", "listings", "services", "feedback_submissions",
+                       "contracts", "projects", "partner_clients", "partner_services"]
 
 LIST_PAGE = 100          # max page size for /crm/v3/objects/{type}
 BATCH_READ = 100         # max inputs for /crm/v3/objects/{type}/batch/read
