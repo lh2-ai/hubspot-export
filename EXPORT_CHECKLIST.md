@@ -73,15 +73,6 @@ them.
 ## Events
 - [ ] Custom behavioral event definitions *(plan)*
 
-## Account and security
-- [ ] Account details
-- [ ] Users
-- [ ] Teams
-- [ ] Roles *(plan)*
-- [ ] Login activity
-- [ ] Security activity
-- [ ] Audit logs *(plan)*
-
 ## Run
 - [ ] `_manifest.json` (export summary)
 - [ ] Run log in `_logs/`

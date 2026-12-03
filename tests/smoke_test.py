@@ -210,15 +210,11 @@ def handler(req: httpx.Request) -> httpx.Response:
         if p.get("eventType") == "e_forbidden":
             return j({"message": "no access"}, 403)
         return j(page([{"id": f"{p.get('eventType')}-{i}"} for i in range(250)], req))
-    if path.startswith("/account-info/v3/activity/audit-logs"):
+    if path == "/cms/v3/hubdb/tables":
         return j({"status": "error", "message": "This app hasn't been granted all required scopes",
                   "errors": [{"message": "One or more of the following scopes are required.",
-                              "context": {"requiredGranularScopes": ["account-info.security.read",
-                                                                     "account.audit_logs.read"]}}]}, 403)
-    if path.startswith("/account-info/v3/activity/"):
-        if p.get("after") == "MC0w":
-            return j({"results": [], "paging": {"next": {"after": "MC0w"}}})
-        return j({"results": [{"id": str(i)} for i in range(5)], "paging": {"next": {"after": "MC0w"}}})
+                              "context": {"requiredGranularScopes": ["hubdb.tables.read", "hubdb.rows.read"]}}]},
+                 403)
 
     # Everything else: empty list
     return j({"results": []})
@@ -322,18 +318,20 @@ def main() -> None:
     assert len(read_parts(root, "marketing/marketing_events")) == 1
     assert len(read_parts(root, "events/occurrences/pe123_signup")) == 250
     states = {p.stem: json.loads(p.read_text())["status"] for p in (root / "_state").glob("*.json") if not p.stem.startswith("_")}
-    assert states["audit.audit_logs"] == "skipped_forbidden"
+    assert states["cms.hubdb.tables"] == "skipped_forbidden"
     assert states["cms.source.draft"] in ("skipped_unavailable",), states["cms.source.draft"]
     assert rc2 == 0, rc2
     manifest = json.loads((root / "_manifest.json").read_text())
     print("manifest status counts:", manifest["status_counts"])
     print("count mismatches:", manifest["count_mismatches"])
     print("missing scopes:", manifest["missing_scopes"])
-    assert manifest["missing_scopes"]["scopes"].get("account-info.security.read | account.audit_logs.read") == \
-        ["audit.audit_logs"], manifest["missing_scopes"]
-    assert manifest["steps"]["audit.audit_logs"]["missing_scopes"] == ["account-info.security.read",
-                                                                      "account.audit_logs.read"]
-    assert "MISSING SCOPES:" in log_text() and "account-info.security.read or account.audit_logs.read" in log_text()
+    assert manifest["missing_scopes"]["scopes"].get("hubdb.tables.read | hubdb.rows.read") == \
+        ["cms.hubdb.tables"], manifest["missing_scopes"]
+    assert manifest["steps"]["cms.hubdb.tables"]["missing_scopes"] == ["hubdb.tables.read", "hubdb.rows.read"]
+    assert "MISSING SCOPES:" in log_text() and "hubdb.tables.read or hubdb.rows.read" in log_text()
+    assert not any(k.startswith(("audit.", "settings.users", "settings.teams", "settings.roles", "settings.account"))
+                   for k in states), "account and security data must not be exported"
+    assert not (root / "audit").exists()
     assert set(manifest["count_mismatches"]) == {"crm.custom_pets", "marketing.list_memberships"}, manifest["count_mismatches"]
     full = {p.stem: json.loads(p.read_text()) for p in (root / "_state").glob("*.json") if not p.stem.startswith("_")}
     assert full["crm.contacts"]["count_check"] == {"expected": N_CONTACTS, "exported": N_CONTACTS, "ok": True,

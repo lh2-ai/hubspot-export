@@ -13,17 +13,19 @@ where it left off. All API calls share one rate limiter that is set from your po
 | Property definitions, property groups, pipelines | part of `crm.<type>` | `crm/objects/<type>/properties.json`, `property_groups.json`, `pipelines.json` |
 | Custom object schemas | at startup | `crm/schemas/custom_objects.json` |
 | Associations, with labels | `assoc.<from>.<to>` | `crm/associations/<from>__<to>/records/`, `labels.json` |
-| Owners, users, teams, roles, account details, subscription types | `crm.owners*`, `settings.*` | `crm/owners/`, `settings/` |
+| Owners and subscription types | `crm.owners*`, `settings.subscription_types` | `crm/owners/`, `settings/` |
 | Conversations: inboxes, channels, threads, every message | `conversations.*` | `conversations/threads/`, `conversations/messages/` |
 | Files: File Manager metadata and file contents, CRM attachments | `files`, `files.folders`, `files.attachments` | `files/blobs/<id>/<name>`, `files/metadata/`, `files/attachments/` |
 | Website source: themes, templates, modules, CSS/JS | `cms.source.<env>` | `cms/source/<published\|draft>/<path>` |
 | Website content: pages, landing pages, blog posts/authors/tags, HubDB tables and rows, redirects, domains | `cms.*` | `cms/...` |
 | Marketing emails (content + stats), campaigns, forms + submissions, lists + memberships, marketing events, workflows | `marketing.*` | `marketing/...` |
 | Behavioral events: every event type, with occurrences | `events.*` | `events/occurrences/<eventType>/` |
-| Audit logs, login activity, security activity | `audit.*` | `audit/...` |
 
 Format: `.jsonl.gz` is gzip-compressed JSON Lines, one API record per line, exactly as
 HubSpot returned it. Run `python3 -m hubspot_export steps` to list every step.
+
+Not exported by choice: account and security data (account details, users, teams, roles,
+login activity, security activity, audit logs).
 
 Not exported, because HubSpot has no API for it: reports and dashboards, chatflow
 definitions, sequences (the API needs a per-user id), and raw web-analytics page-view
@@ -107,17 +109,17 @@ All scopes are read-only except `forms`. HubSpot only offers forms access as one
 read-and-write scope, and the exporter needs it to read forms and their submissions.
 The exporter never writes to HubSpot. These are the scopes to ask each customer for.
 
-Tested on 2026-12-03 with a Service Key holding the 88 scopes below. The full export finished
+Tested on 2026-12-03 with a Service Key holding the scopes below. The full export finished
 with exit code 0. Compared step by step with a full-access key on the same data, every step
 and record count matched except workflows (see the note below).
 
-#### 1. Required: tick all of these (88)
+#### 1. Required: tick all of these (83)
 
 **CRM records** (`crm.objects.*`)
 
 ```
 crm.objects.contacts.read            crm.objects.companies.read          crm.objects.deals.read
-crm.objects.tickets.read             crm.objects.owners.read             crm.objects.users.read
+crm.objects.tickets.read             crm.objects.owners.read
 crm.objects.line_items.read          crm.objects.products.read           crm.objects.quotes.read
 crm.objects.quote_templates.read     crm.objects.leads.read              crm.objects.goals.read
 crm.objects.custom.read              crm.objects.marketing_events.read   crm.objects.feedback_submissions.read
@@ -179,15 +181,13 @@ cms.blogs.comments.read         cms.blogs.listing_pages.read   cms.blogs.setting
 cms.domains.read                cms.site_settings.settings.read   cms.sitemaps.read
 ```
 
-**Marketing, conversations, settings**
+**Marketing, conversations, other**
 
 ```
 marketing.email.read            marketing emails (with stats)
 forms                           forms and form submissions (read+write: HubSpot offers no read-only forms scope)
 communication_preferences.read  subscription types
 conversations.read              inboxes, channels, threads, messages
-account-info.security.read      login and security activity
-settings.users.read             settings.users.teams.read      settings.currencies.read
 scheduler.meetings.meeting-link.read   commerce.payment_links.read   tax_rates.read
 ```
 
@@ -209,7 +209,6 @@ portals, add any that can be ticked.
 | `marketing.campaigns.read` (+ `marketing.campaigns.revenue.read`) | Campaigns | Marketing Hub Pro+ |
 | `cms.url_redirects.read` | URL redirects | Content Hub Starter+ |
 | `behavioral_events.event_definitions.read_write` | Custom behavioral event definitions | Enterprise |
-| `account.audit_logs.read` | Audit logs | Enterprise |
 | `workflows.all.read` | Workflows (required; the exporter can't read them without it) | Pro+ |
 | `crm.objects.forecasts.read`, `crm.schemas.forecasts.read` | Forecasts | Sales Hub Pro+ |
 | `crm.objects.deal_splits.read` | Deal splits | Sales Hub Enterprise |
@@ -314,7 +313,7 @@ python3 -m hubspot_export run --skip 'events.*' 'files*'
 ```
 
 ```bash
-python3 -m hubspot_export reset 'audit.*'
+python3 -m hubspot_export reset 'cms.hubdb.*'
 ```
 
 ```bash
@@ -477,5 +476,5 @@ python3 -m tests.smoke_test
 Before the first real run, do a small live trial:
 
 ```bash
-CRM_OBJECT_TYPES=companies RUN_ID=trial python3 -m hubspot_export run --only 'crm.companies' 'settings.*' 'audit.*'
+CRM_OBJECT_TYPES=companies RUN_ID=trial python3 -m hubspot_export run --only 'crm.companies' 'settings.*'
 ```

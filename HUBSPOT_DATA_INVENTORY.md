@@ -9,6 +9,7 @@ and knowledge.hubspot.com on 2026-12-02.
 - ⚠️ partly exported
 - ❌ API exists, script doesn't export it yet
 - 🚫 no public API (UI export only, or no export at all)
+- ⛔ deliberately not exported (account and security data)
 
 **API versions.**
 - Current stable API is `2026-09`. `2027-03-beta` is in preview.
@@ -208,13 +209,13 @@ and knowledge.hubspot.com on 2026-12-02.
 
 | Data | API | Script |
 |---|---|---|
-| Users, teams, roles (permission sets) | settings API | ✅ |
+| Users, teams, roles (permission sets) | settings API | ⛔ |
 | Seats | `/settings/users/2026-09/seats` | ❌ |
 | Team members | `/settings/teams/2026-09/{id}/members` | ❌ |
 | Brands (business units) | per user | ❌ |
 | Currencies + exchange rates (incl. historical) | `/settings/currencies/2026-09` | ❌ |
-| Account details | ✅ | ✅ |
-| Audit logs, login activity, security activity | account activity API (audit logs: Enterprise) | ✅ |
+| Account details | `/account-info/v3/details` | ⛔ |
+| Audit logs, login activity, security activity | account activity API (audit logs: Enterprise) | ⛔ |
 | API usage | `/account-info/.../api-usage` | ❌ |
 | Data sync connections + field mappings | beta (Data Hub) | ❌ |
 | Webhook subscriptions | per app only | 🚫 account-wide |

@@ -1,6 +1,6 @@
 """Step framework and generic step types.
 
-A step is one retryable unit of work (e.g. "crm.contacts", "files", "audit.logins").
+A step is one retryable unit of work (e.g. "crm.contacts", "files", "events.types").
 Steps checkpoint their progress (cursor + next part number) after every part they
 write, so a crashed or stopped run continues where it left off when re-run with the
 same RUN_ID. Finished steps are skipped on re-run unless reset.
